@@ -1,56 +1,8 @@
 # llm-stop-conditions
 
-[![PyPI - Python Version](https://img.shields.io/pypi/pyversions/llm-stop-conditions.svg)](https://pypi.org/project/llm-stop-conditions/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+Composable stop conditions for LLM agent loops.
 
-**Composable stop conditions for LLM agent loops.** Max iterations, max USD, max tokens, max seconds, no-progress, custom. Zero deps.
-
-```python
-from llm_stop_conditions import (
-    StopConditions, StopReached,
-    MaxIters, MaxUsd, MaxTokens, MaxSeconds, NoProgress, Custom,
-)
-
-conds = StopConditions(
-    MaxIters(50),
-    MaxUsd(5.00),
-    MaxTokens(input_cap=200_000, output_cap=50_000),
-    MaxSeconds(300, started_at_key="started_at_s"),
-    Custom("user_canceled", lambda s: s.get("user_canceled") is True),
-)
-
-import time
-state = {"iter": 0, "usd": 0.0, "started_at_s": time.monotonic()}
-
-for it in range(10_000):
-    state["iter"] = it
-    trip = conds.evaluate(state)
-    if trip:
-        print(f"stopping: {trip.condition_name} ({trip.reason})")
-        break
-    state["usd"] = run_one_step(...)
-```
-
-Prefer raising? `conds.assert_ok(state)` raises `StopReached(trip)` when anything trips.
-
-## Why
-
-Every agent loop reinvents these checks. Some get them right (the loop stops before the bill grows). Most get them slightly wrong (the loop has fifteen `if iter > N: break` lines and one of them references the wrong counter).
-
-`llm-stop-conditions` is one place to register all your stop reasons, in priority order. `evaluate(state)` runs them all and returns the first `Trip` — a named tuple of `(condition_name, reason)` you can log, surface to the LLM, or raise.
-
-## Built-in conditions
-
-| Condition | Trips when |
-|---|---|
-| `MaxIters(limit, iter_key="iter")` | `state[iter_key] >= limit` |
-| `MaxUsd(limit, usd_key="usd")` | `state[usd_key] >= limit` |
-| `MaxTokens(input_cap=…, output_cap=…)` | either cap reached |
-| `MaxSeconds(seconds, started_at_key="started_at_s")` | `now - state[started_at_key] >= seconds` |
-| `NoProgress(window, predicate)` | last `window` recorded events all match `predicate` |
-| `Custom(name, predicate)` | predicate returns a truthy value (string = reason) |
-
-You can also write your own by subclassing `StopCondition` (set `self.name`, implement `check(state) -> Trip | None`).
+Define termination logic once, compose with `|` / `&` / `~` operators, and call `.check(ctx)` each turn.
 
 ## Install
 
@@ -58,29 +10,88 @@ You can also write your own by subclassing `StopCondition` (set `self.name`, imp
 pip install llm-stop-conditions
 ```
 
-## API
+## Usage
 
 ```python
-@dataclass(frozen=True)
-class Trip:
-    condition_name: str
-    reason: str
+from llm_stop_conditions import AnyOf, MaxTurns, MaxTokens, MaxCost, TurnContext
 
-conds = StopConditions(*conditions)
-conds.add(condition)
-conds.conditions                  # list copy
-len(conds)
-conds.evaluate(state) -> Trip | None
-conds.assert_ok(state)            # raises StopReached if any trip
+stop = AnyOf(MaxTurns(20), MaxTokens(8000), MaxCost(0.10))
+
+# Inside your agent loop
+for turn in range(1, 100):
+    response = client.messages.create(...)
+
+    ctx = TurnContext(
+        turn=turn,
+        total_input_tokens=total_in,
+        total_output_tokens=total_out,
+        cost_usd=running_cost,
+        tool_calls=[b.name for b in response.content if b.type == "tool_use"],
+    )
+
+    result = stop.check(ctx)
+    if result.should_stop:
+        print(f"Stopped: {result.reason}")
+        break
 ```
 
-`NoProgress` has internal state — construct one per loop and call `.record(event)` per step.
+## Operator overloads
 
-## Companion libraries
+```python
+# AnyOf — stop when either fires
+stop = MaxTurns(20) | MaxTokens(8000)
 
-- [`agent-deadline`](https://github.com/MukundaKatta/agent-deadline) — focused wall-clock deadline. Use `MaxSeconds` here to bring it into the unified evaluator.
-- [`agentleash`](https://github.com/MukundaKatta/agentleash) — caps + audit. `MaxUsd` here is the lightweight cousin.
-- [`tool-loop-guard`](https://github.com/MukundaKatta/tool-loop-guard) — different concern (same-tool-repeat). Compose with `NoProgress` for a fuller picture.
+# AllOf — stop only when both fire simultaneously
+stop = MaxTurns(20) & MaxCost(1.0)
+
+# NoneOf (invert) — stop when the condition does NOT fire
+stop = ~MaxTurns(100)  # stop when we're still below 100 turns (odd, but valid)
+```
+
+## Built-in conditions
+
+| Class | Description |
+|-------|-------------|
+| `MaxTurns(n)` | Stop after *n* turns (1-based, inclusive). |
+| `MaxTokens(n)` | Stop when cumulative `input + output` tokens reach *n*. |
+| `MaxCost(usd)` | Stop when cumulative USD cost reaches *usd*. |
+| `OnToolCall(*names)` | Stop when any listed tool name appears in the current turn's calls. |
+| `Never()` | Never stops — useful as a no-op placeholder. |
+
+## Composite conditions
+
+| Class | Description |
+|-------|-------------|
+| `AnyOf(*conds)` | Stop when **any** child condition says to stop. |
+| `AllOf(*conds)` | Stop only when **all** child conditions say to stop. |
+| `NoneOf(*conds)` | Stop when **none** of the children want to stop. |
+
+## Custom condition
+
+```python
+from llm_stop_conditions import StopCondition, StopResult, TurnContext
+
+class OnEmptyResponse(StopCondition):
+    def check(self, ctx: TurnContext) -> StopResult:
+        last = ctx.messages[-1] if ctx.messages else None
+        if last and last.get("content") == "":
+            return StopResult.stop("empty_response", "Model returned empty content")
+        return StopResult.continue_()
+```
+
+## TurnContext fields
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `turn` | `int` | 1-based turn index. |
+| `input_tokens` | `int` | Input tokens this turn. |
+| `output_tokens` | `int` | Output tokens this turn. |
+| `total_input_tokens` | `int` | Cumulative input tokens so far. |
+| `total_output_tokens` | `int` | Cumulative output tokens so far. |
+| `cost_usd` | `float` | Cumulative USD cost so far. |
+| `messages` | `list[dict]` | Current message list. |
+| `tool_calls` | `list[str]` | Tool names called this turn. |
+| `metadata` | `dict` | Arbitrary extra data. |
 
 ## License
 
