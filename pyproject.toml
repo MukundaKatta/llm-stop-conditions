@@ -20,14 +20,26 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Software Development :: Libraries",
+    "Typing :: Typed",
 ]
 
+[project.urls]
+Homepage = "https://github.com/MukundaKatta/llm-stop-conditions"
+Repository = "https://github.com/MukundaKatta/llm-stop-conditions"
+Issues = "https://github.com/MukundaKatta/llm-stop-conditions/issues"
+
 [project.optional-dependencies]
+# Optional: ``ruff`` for linting/formatting and ``pytest`` if you prefer it.
+# The test suite itself uses only the standard library (``unittest``) and runs
+# with ``python -m unittest discover -s tests`` — no third-party deps required.
 dev = ["pytest>=7", "ruff>=0.4"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/llm_stop_conditions"]
+# Ship the PEP 561 marker so type checkers honour the inline type hints.
+artifacts = ["src/llm_stop_conditions/py.typed"]
 
 [tool.ruff]
 line-length = 88

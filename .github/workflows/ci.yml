@@ -7,21 +7,36 @@ on:
     branches: [main]
 
 jobs:
-  test:
+  # Dependency-free run of the standard-library test suite. This proves the
+  # tests work with nothing installed but Python itself, exactly as documented
+  # in the README (`python -m unittest discover -s tests`).
+  unittest:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.9", "3.10", "3.11", "3.12"]
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Run tests (stdlib unittest, no dependencies)
+        run: python -m unittest discover -s tests -v
+
+  # Lint, format check, and the pytest run (pytest discovers the same
+  # unittest.TestCase classes), using the dev extras.
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Install dependencies
         run: pip install -e ".[dev]"
       - name: Lint
         run: ruff check src tests
       - name: Format check
         run: ruff format --check src tests
-      - name: Test
+      - name: Test (pytest)
         run: pytest tests/ -v

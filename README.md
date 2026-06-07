@@ -93,6 +93,57 @@ class OnEmptyResponse(StopCondition):
 | `tool_calls` | `list[str]` | Tool names called this turn. |
 | `metadata` | `dict` | Arbitrary extra data. |
 
+`TurnContext` also exposes two convenience properties:
+
+| Property | Returns | Description |
+|----------|---------|-------------|
+| `total_tokens` | `int` | `input_tokens + output_tokens` for *this* turn. |
+| `cumulative_tokens` | `int` | `total_input_tokens + total_output_tokens` across all turns. |
+
+## StopResult
+
+`StopCondition.check(ctx)` returns a `StopResult`:
+
+- `result.should_stop` — `True` when the loop should terminate.
+- `result.reason` — a `StopReason` when `should_stop` is `True`, otherwise `None`.
+
+A `StopReason` carries a machine-readable `code` (e.g. `"max_turns"`), a
+human-readable `message`, and a `data` dict with extra context (limits, the
+triggering value, etc.):
+
+```python
+result = MaxTurns(20).check(ctx)
+if result.should_stop:
+    print(result.reason.code)        # "max_turns"
+    print(result.reason.message)     # "Reached maximum of 20 turns (current: 20)"
+    print(result.reason.data)        # {"limit": 20, "turn": 20}
+```
+
+## Type checking
+
+The package ships a [PEP 561](https://peps.python.org/pep-0561/) `py.typed`
+marker, so `mypy`/`pyright` pick up the inline type hints automatically once
+the package is installed — no stubs required.
+
+## Development
+
+There are **no runtime dependencies**, and the test suite uses only the
+Python standard library, so you can run it without installing anything:
+
+```bash
+python -m unittest discover -s tests
+```
+
+If you prefer `pytest` (the `TestCase` classes are fully compatible) or want
+to lint/format:
+
+```bash
+pip install -e ".[dev]"
+pytest tests/ -v
+ruff check src tests
+ruff format --check src tests
+```
+
 ## License
 
 MIT
