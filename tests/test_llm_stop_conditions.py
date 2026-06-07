@@ -1,10 +1,29 @@
-"""Tests for llm_stop_conditions."""
+"""Tests for ``llm_stop_conditions``.
+
+These tests use only the Python standard library (``unittest``) so they run
+with zero third-party dependencies::
+
+    python -m unittest discover -s tests
+
+They are also discoverable by ``pytest`` (``unittest.TestCase`` classes are
+fully supported), so CI that prefers pytest continues to work unchanged.
+"""
 
 from __future__ import annotations
 
-import pytest
+import os
+import sys
+import unittest
 
-from llm_stop_conditions import (
+# The project uses a ``src/`` layout, so make the package importable from a
+# bare checkout without an install step.  This keeps ``python -m unittest
+# discover -s tests`` working regardless of how discovery imports this module
+# (as the ``tests`` package or as a top-level module).  No-op once installed.
+_SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+if os.path.isdir(_SRC) and _SRC not in sys.path:
+    sys.path.insert(0, _SRC)
+
+from llm_stop_conditions import (  # noqa: E402  (path setup must precede import)
     AllOf,
     AnyOf,
     MaxCost,
@@ -49,49 +68,64 @@ def _ctx(
 # ---------------------------------------------------------------------------
 
 
-def test_turn_context_total_tokens():
-    ctx = _ctx(input_tokens=100, output_tokens=50)
-    assert ctx.total_tokens == 150
+class TestTurnContext(unittest.TestCase):
+    def test_total_tokens(self) -> None:
+        ctx = _ctx(input_tokens=100, output_tokens=50)
+        self.assertEqual(ctx.total_tokens, 150)
 
+    def test_cumulative_tokens(self) -> None:
+        ctx = _ctx(total_input_tokens=200, total_output_tokens=100)
+        self.assertEqual(ctx.cumulative_tokens, 300)
 
-def test_turn_context_cumulative_tokens():
-    ctx = _ctx(total_input_tokens=200, total_output_tokens=100)
-    assert ctx.cumulative_tokens == 300
+    def test_defaults(self) -> None:
+        ctx = TurnContext(turn=1)
+        self.assertEqual(ctx.input_tokens, 0)
+        self.assertEqual(ctx.output_tokens, 0)
+        self.assertEqual(ctx.cost_usd, 0.0)
+        self.assertEqual(ctx.tool_calls, [])
+        self.assertEqual(ctx.messages, [])
+        self.assertEqual(ctx.metadata, {})
 
-
-def test_turn_context_defaults():
-    ctx = TurnContext(turn=1)
-    assert ctx.input_tokens == 0
-    assert ctx.output_tokens == 0
-    assert ctx.cost_usd == 0.0
-    assert ctx.tool_calls == []
-    assert ctx.messages == []
-    assert ctx.metadata == {}
+    def test_default_collections_are_independent(self) -> None:
+        # default_factory must give each instance its own mutable container.
+        a = TurnContext(turn=1)
+        b = TurnContext(turn=2)
+        a.tool_calls.append("search")
+        a.messages.append({"role": "user"})
+        a.metadata["k"] = "v"
+        self.assertEqual(b.tool_calls, [])
+        self.assertEqual(b.messages, [])
+        self.assertEqual(b.metadata, {})
 
 
 # ---------------------------------------------------------------------------
-# StopResult
+# StopResult / StopReason
 # ---------------------------------------------------------------------------
 
 
-def test_stop_result_continue():
-    r = StopResult.continue_()
-    assert r.should_stop is False
-    assert r.reason is None
+class TestStopResult(unittest.TestCase):
+    def test_continue(self) -> None:
+        r = StopResult.continue_()
+        self.assertIs(r.should_stop, False)
+        self.assertIsNone(r.reason)
 
+    def test_stop(self) -> None:
+        r = StopResult.stop("test", "A test stop", limit=5)
+        self.assertIs(r.should_stop, True)
+        self.assertIsNotNone(r.reason)
+        assert r.reason is not None  # for type checkers
+        self.assertEqual(r.reason.code, "test")
+        self.assertIn("test stop", r.reason.message)
+        self.assertEqual(r.reason.data, {"limit": 5})
 
-def test_stop_result_stop():
-    r = StopResult.stop("test", "A test stop", limit=5)
-    assert r.should_stop is True
-    assert r.reason is not None
-    assert r.reason.code == "test"
-    assert "test stop" in r.reason.message
-    assert r.reason.data == {"limit": 5}
+    def test_stop_without_data(self) -> None:
+        r = StopResult.stop("test", "no extra data")
+        assert r.reason is not None
+        self.assertEqual(r.reason.data, {})
 
-
-def test_stop_reason_str():
-    r = StopReason(code="x", message="hello")
-    assert str(r) == "hello"
+    def test_reason_str(self) -> None:
+        r = StopReason(code="x", message="hello")
+        self.assertEqual(str(r), "hello")
 
 
 # ---------------------------------------------------------------------------
@@ -99,37 +133,31 @@ def test_stop_reason_str():
 # ---------------------------------------------------------------------------
 
 
-def test_max_turns_does_not_stop_before_limit():
-    cond = MaxTurns(5)
-    assert cond.check(_ctx(turn=4)).should_stop is False
+class TestMaxTurns(unittest.TestCase):
+    def test_does_not_stop_before_limit(self) -> None:
+        self.assertFalse(MaxTurns(5).check(_ctx(turn=4)).should_stop)
 
+    def test_stops_at_limit(self) -> None:
+        result = MaxTurns(5).check(_ctx(turn=5))
+        self.assertTrue(result.should_stop)
+        assert result.reason is not None
+        self.assertEqual(result.reason.code, "max_turns")
 
-def test_max_turns_stops_at_limit():
-    cond = MaxTurns(5)
-    result = cond.check(_ctx(turn=5))
-    assert result.should_stop is True
-    assert result.reason.code == "max_turns"
+    def test_stops_past_limit(self) -> None:
+        self.assertTrue(MaxTurns(3).check(_ctx(turn=10)).should_stop)
 
+    def test_invalid(self) -> None:
+        with self.assertRaises(ValueError):
+            MaxTurns(0)
 
-def test_max_turns_stops_past_limit():
-    cond = MaxTurns(3)
-    assert cond.check(_ctx(turn=10)).should_stop is True
+    def test_repr(self) -> None:
+        self.assertEqual(repr(MaxTurns(10)), "MaxTurns(10)")
 
-
-def test_max_turns_invalid():
-    with pytest.raises(ValueError):
-        MaxTurns(0)
-
-
-def test_max_turns_repr():
-    assert "MaxTurns(10)" == repr(MaxTurns(10))
-
-
-def test_max_turns_reason_data():
-    cond = MaxTurns(5)
-    result = cond.check(_ctx(turn=5))
-    assert result.reason.data["limit"] == 5
-    assert result.reason.data["turn"] == 5
+    def test_reason_data(self) -> None:
+        result = MaxTurns(5).check(_ctx(turn=5))
+        assert result.reason is not None
+        self.assertEqual(result.reason.data["limit"], 5)
+        self.assertEqual(result.reason.data["turn"], 5)
 
 
 # ---------------------------------------------------------------------------
@@ -137,39 +165,41 @@ def test_max_turns_reason_data():
 # ---------------------------------------------------------------------------
 
 
-def test_max_tokens_does_not_stop_below_limit():
-    cond = MaxTokens(1000)
-    result = cond.check(_ctx(total_input_tokens=400, total_output_tokens=400))
-    assert result.should_stop is False
+class TestMaxTokens(unittest.TestCase):
+    def test_does_not_stop_below_limit(self) -> None:
+        result = MaxTokens(1000).check(
+            _ctx(total_input_tokens=400, total_output_tokens=400)
+        )
+        self.assertFalse(result.should_stop)
 
+    def test_stops_at_limit(self) -> None:
+        result = MaxTokens(1000).check(
+            _ctx(total_input_tokens=600, total_output_tokens=400)
+        )
+        self.assertTrue(result.should_stop)
+        assert result.reason is not None
+        self.assertEqual(result.reason.code, "max_tokens")
 
-def test_max_tokens_stops_at_limit():
-    cond = MaxTokens(1000)
-    result = cond.check(_ctx(total_input_tokens=600, total_output_tokens=400))
-    assert result.should_stop is True
-    assert result.reason.code == "max_tokens"
+    def test_stops_above_limit(self) -> None:
+        result = MaxTokens(500).check(
+            _ctx(total_input_tokens=300, total_output_tokens=300)
+        )
+        self.assertTrue(result.should_stop)
 
+    def test_invalid(self) -> None:
+        with self.assertRaises(ValueError):
+            MaxTokens(0)
 
-def test_max_tokens_stops_above_limit():
-    cond = MaxTokens(500)
-    result = cond.check(_ctx(total_input_tokens=300, total_output_tokens=300))
-    assert result.should_stop is True
+    def test_repr(self) -> None:
+        self.assertEqual(repr(MaxTokens(2000)), "MaxTokens(2000)")
 
-
-def test_max_tokens_invalid():
-    with pytest.raises(ValueError):
-        MaxTokens(0)
-
-
-def test_max_tokens_repr():
-    assert "MaxTokens(2000)" == repr(MaxTokens(2000))
-
-
-def test_max_tokens_reason_data():
-    cond = MaxTokens(100)
-    result = cond.check(_ctx(total_input_tokens=60, total_output_tokens=60))
-    assert result.reason.data["limit"] == 100
-    assert result.reason.data["cumulative_tokens"] == 120
+    def test_reason_data(self) -> None:
+        result = MaxTokens(100).check(
+            _ctx(total_input_tokens=60, total_output_tokens=60)
+        )
+        assert result.reason is not None
+        self.assertEqual(result.reason.data["limit"], 100)
+        self.assertEqual(result.reason.data["cumulative_tokens"], 120)
 
 
 # ---------------------------------------------------------------------------
@@ -177,32 +207,27 @@ def test_max_tokens_reason_data():
 # ---------------------------------------------------------------------------
 
 
-def test_max_cost_does_not_stop_below_limit():
-    cond = MaxCost(1.0)
-    assert cond.check(_ctx(cost_usd=0.5)).should_stop is False
+class TestMaxCost(unittest.TestCase):
+    def test_does_not_stop_below_limit(self) -> None:
+        self.assertFalse(MaxCost(1.0).check(_ctx(cost_usd=0.5)).should_stop)
 
+    def test_stops_at_limit(self) -> None:
+        result = MaxCost(1.0).check(_ctx(cost_usd=1.0))
+        self.assertTrue(result.should_stop)
+        assert result.reason is not None
+        self.assertEqual(result.reason.code, "max_cost")
 
-def test_max_cost_stops_at_limit():
-    cond = MaxCost(1.0)
-    result = cond.check(_ctx(cost_usd=1.0))
-    assert result.should_stop is True
-    assert result.reason.code == "max_cost"
+    def test_stops_above_limit(self) -> None:
+        self.assertTrue(MaxCost(0.50).check(_ctx(cost_usd=0.75)).should_stop)
 
+    def test_invalid(self) -> None:
+        with self.assertRaises(ValueError):
+            MaxCost(0.0)
+        with self.assertRaises(ValueError):
+            MaxCost(-1.0)
 
-def test_max_cost_stops_above_limit():
-    cond = MaxCost(0.50)
-    assert cond.check(_ctx(cost_usd=0.75)).should_stop is True
-
-
-def test_max_cost_invalid():
-    with pytest.raises(ValueError):
-        MaxCost(0.0)
-    with pytest.raises(ValueError):
-        MaxCost(-1.0)
-
-
-def test_max_cost_repr():
-    assert "MaxCost(2.5)" == repr(MaxCost(2.5))
+    def test_repr(self) -> None:
+        self.assertEqual(repr(MaxCost(2.5)), "MaxCost(2.5)")
 
 
 # ---------------------------------------------------------------------------
@@ -210,39 +235,42 @@ def test_max_cost_repr():
 # ---------------------------------------------------------------------------
 
 
-def test_on_tool_call_no_match():
-    cond = OnToolCall("search")
-    assert cond.check(_ctx(tool_calls=["calculator"])).should_stop is False
+class TestOnToolCall(unittest.TestCase):
+    def test_no_match(self) -> None:
+        self.assertFalse(
+            OnToolCall("search").check(_ctx(tool_calls=["calculator"])).should_stop
+        )
 
+    def test_match(self) -> None:
+        result = OnToolCall("search").check(_ctx(tool_calls=["search"]))
+        self.assertTrue(result.should_stop)
+        assert result.reason is not None
+        self.assertEqual(result.reason.code, "on_tool_call")
+        self.assertEqual(result.reason.data["tool"], "search")
 
-def test_on_tool_call_match():
-    cond = OnToolCall("search")
-    result = cond.check(_ctx(tool_calls=["search"]))
-    assert result.should_stop is True
-    assert result.reason.code == "on_tool_call"
-    assert result.reason.data["tool"] == "search"
+    def test_multiple_watched(self) -> None:
+        cond = OnToolCall("search", "browse")
+        self.assertTrue(cond.check(_ctx(tool_calls=["browse"])).should_stop)
+        self.assertFalse(cond.check(_ctx(tool_calls=["calculate"])).should_stop)
 
+    def test_match_among_many_calls(self) -> None:
+        cond = OnToolCall("finish")
+        result = cond.check(_ctx(tool_calls=["search", "read", "finish"]))
+        self.assertTrue(result.should_stop)
+        assert result.reason is not None
+        self.assertEqual(result.reason.data["tool"], "finish")
 
-def test_on_tool_call_multiple_watched():
-    cond = OnToolCall("search", "browse")
-    assert cond.check(_ctx(tool_calls=["browse"])).should_stop is True
-    assert cond.check(_ctx(tool_calls=["calculate"])).should_stop is False
+    def test_empty_calls(self) -> None:
+        self.assertFalse(OnToolCall("search").check(_ctx(tool_calls=[])).should_stop)
 
+    def test_no_names(self) -> None:
+        with self.assertRaises(ValueError):
+            OnToolCall()
 
-def test_on_tool_call_empty_calls():
-    cond = OnToolCall("search")
-    assert cond.check(_ctx(tool_calls=[])).should_stop is False
-
-
-def test_on_tool_call_no_names():
-    with pytest.raises(ValueError):
-        OnToolCall()
-
-
-def test_on_tool_call_repr():
-    r = repr(OnToolCall("a", "b"))
-    assert "OnToolCall" in r
-    assert "'a'" in r
+    def test_repr(self) -> None:
+        r = repr(OnToolCall("a", "b"))
+        self.assertIn("OnToolCall", r)
+        self.assertIn("'a'", r)
 
 
 # ---------------------------------------------------------------------------
@@ -250,37 +278,44 @@ def test_on_tool_call_repr():
 # ---------------------------------------------------------------------------
 
 
-def test_any_of_stops_on_first_match():
-    cond = AnyOf(MaxTurns(3), MaxTokens(100))
-    result = cond.check(_ctx(turn=3))
-    assert result.should_stop is True
-    assert result.reason.code == "max_turns"
+class TestAnyOf(unittest.TestCase):
+    def test_stops_on_first_match(self) -> None:
+        result = AnyOf(MaxTurns(3), MaxTokens(100)).check(_ctx(turn=3))
+        self.assertTrue(result.should_stop)
+        assert result.reason is not None
+        self.assertEqual(result.reason.code, "max_turns")
 
+    def test_stops_on_second_match(self) -> None:
+        result = AnyOf(MaxTurns(10), MaxTokens(100)).check(
+            _ctx(turn=2, total_input_tokens=60, total_output_tokens=50)
+        )
+        self.assertTrue(result.should_stop)
+        assert result.reason is not None
+        self.assertEqual(result.reason.code, "max_tokens")
 
-def test_any_of_stops_on_second_match():
-    cond = AnyOf(MaxTurns(10), MaxTokens(100))
-    result = cond.check(_ctx(turn=2, total_input_tokens=60, total_output_tokens=50))
-    assert result.should_stop is True
-    assert result.reason.code == "max_tokens"
+    def test_continues_when_none_match(self) -> None:
+        result = AnyOf(MaxTurns(10), MaxTokens(1000)).check(
+            _ctx(turn=2, total_input_tokens=100)
+        )
+        self.assertFalse(result.should_stop)
 
+    def test_empty_raises(self) -> None:
+        with self.assertRaises(ValueError):
+            AnyOf()
 
-def test_any_of_continues_when_none_match():
-    cond = AnyOf(MaxTurns(10), MaxTokens(1000))
-    assert cond.check(_ctx(turn=2, total_input_tokens=100)).should_stop is False
+    def test_repr(self) -> None:
+        self.assertIn("AnyOf", repr(AnyOf(MaxTurns(5), Never())))
 
+    def test_operator(self) -> None:
+        self.assertIsInstance(MaxTurns(5) | MaxTokens(100), AnyOf)
 
-def test_any_of_empty_raises():
-    with pytest.raises(ValueError):
-        AnyOf()
-
-
-def test_any_of_repr():
-    assert "AnyOf" in repr(AnyOf(MaxTurns(5), Never()))
-
-
-def test_any_of_operator():
-    cond = MaxTurns(5) | MaxTokens(100)
-    assert isinstance(cond, AnyOf)
+    def test_operator_chain_three(self) -> None:
+        # (a | b) | c nests to AnyOf(AnyOf(a, b), c) but must still behave.
+        cond = MaxTurns(100) | MaxTokens(100) | MaxCost(1.0)
+        result = cond.check(_ctx(turn=1, cost_usd=2.0))
+        self.assertTrue(result.should_stop)
+        assert result.reason is not None
+        self.assertEqual(result.reason.code, "max_cost")
 
 
 # ---------------------------------------------------------------------------
@@ -288,30 +323,36 @@ def test_any_of_operator():
 # ---------------------------------------------------------------------------
 
 
-def test_all_of_stops_only_when_all_match():
-    cond = AllOf(MaxTurns(5), MaxTokens(100))
-    # Only MaxTurns triggered, not MaxTokens
-    assert cond.check(_ctx(turn=5, total_input_tokens=10)).should_stop is False
+class TestAllOf(unittest.TestCase):
+    def test_stops_only_when_all_match(self) -> None:
+        # Only MaxTurns triggered, not MaxTokens.
+        result = AllOf(MaxTurns(5), MaxTokens(100)).check(
+            _ctx(turn=5, total_input_tokens=10)
+        )
+        self.assertFalse(result.should_stop)
 
+    def test_stops_when_all_match(self) -> None:
+        result = AllOf(MaxTurns(5), MaxTokens(100)).check(
+            _ctx(turn=5, total_input_tokens=60, total_output_tokens=50)
+        )
+        self.assertTrue(result.should_stop)
 
-def test_all_of_stops_when_all_match():
-    cond = AllOf(MaxTurns(5), MaxTokens(100))
-    result = cond.check(_ctx(turn=5, total_input_tokens=60, total_output_tokens=50))
-    assert result.should_stop is True
+    def test_reports_last_reason(self) -> None:
+        result = AllOf(MaxTurns(5), MaxTokens(100)).check(
+            _ctx(turn=5, total_input_tokens=60, total_output_tokens=50)
+        )
+        assert result.reason is not None
+        self.assertEqual(result.reason.code, "max_tokens")
 
+    def test_empty_raises(self) -> None:
+        with self.assertRaises(ValueError):
+            AllOf()
 
-def test_all_of_empty_raises():
-    with pytest.raises(ValueError):
-        AllOf()
+    def test_repr(self) -> None:
+        self.assertIn("AllOf", repr(AllOf(MaxTurns(5), Never())))
 
-
-def test_all_of_repr():
-    assert "AllOf" in repr(AllOf(MaxTurns(5), Never()))
-
-
-def test_all_of_operator():
-    cond = MaxTurns(5) & MaxTokens(100)
-    assert isinstance(cond, AllOf)
+    def test_operator(self) -> None:
+        self.assertIsInstance(MaxTurns(5) & MaxTokens(100), AllOf)
 
 
 # ---------------------------------------------------------------------------
@@ -319,33 +360,28 @@ def test_all_of_operator():
 # ---------------------------------------------------------------------------
 
 
-def test_none_of_stops_when_no_child_stops():
-    # Child (MaxTurns 10) says continue at turn=1 -> NoneOf stops
-    cond = NoneOf(MaxTurns(10))
-    result = cond.check(_ctx(turn=1))
-    assert result.should_stop is True
-    assert result.reason.code == "none_of"
+class TestNoneOf(unittest.TestCase):
+    def test_stops_when_no_child_stops(self) -> None:
+        # Child (MaxTurns 10) says continue at turn=1 -> NoneOf stops.
+        result = NoneOf(MaxTurns(10)).check(_ctx(turn=1))
+        self.assertTrue(result.should_stop)
+        assert result.reason is not None
+        self.assertEqual(result.reason.code, "none_of")
 
+    def test_continues_when_child_stops(self) -> None:
+        # Child (MaxTurns 1) says stop at turn=1 -> NoneOf continues.
+        result = NoneOf(MaxTurns(1)).check(_ctx(turn=1))
+        self.assertFalse(result.should_stop)
 
-def test_none_of_continues_when_child_stops():
-    # Child (MaxTurns 1) says stop at turn=1 -> NoneOf continues
-    cond = NoneOf(MaxTurns(1))
-    result = cond.check(_ctx(turn=1))
-    assert result.should_stop is False
+    def test_empty_raises(self) -> None:
+        with self.assertRaises(ValueError):
+            NoneOf()
 
+    def test_repr(self) -> None:
+        self.assertIn("NoneOf", repr(NoneOf(MaxTurns(5))))
 
-def test_none_of_empty_raises():
-    with pytest.raises(ValueError):
-        NoneOf()
-
-
-def test_none_of_repr():
-    assert "NoneOf" in repr(NoneOf(MaxTurns(5)))
-
-
-def test_invert_operator():
-    cond = ~MaxTurns(5)
-    assert isinstance(cond, NoneOf)
+    def test_invert_operator(self) -> None:
+        self.assertIsInstance(~MaxTurns(5), NoneOf)
 
 
 # ---------------------------------------------------------------------------
@@ -353,14 +389,14 @@ def test_invert_operator():
 # ---------------------------------------------------------------------------
 
 
-def test_never_never_stops():
-    cond = Never()
-    for turn in range(1, 100):
-        assert cond.check(_ctx(turn=turn)).should_stop is False
+class TestNever(unittest.TestCase):
+    def test_never_stops(self) -> None:
+        cond = Never()
+        for turn in range(1, 100):
+            self.assertFalse(cond.check(_ctx(turn=turn)).should_stop)
 
-
-def test_never_repr():
-    assert repr(Never()) == "Never()"
+    def test_repr(self) -> None:
+        self.assertEqual(repr(Never()), "Never()")
 
 
 # ---------------------------------------------------------------------------
@@ -368,20 +404,40 @@ def test_never_repr():
 # ---------------------------------------------------------------------------
 
 
-def test_any_of_reset_delegates():
-    # Smoke test — reset() should not raise
-    cond = AnyOf(MaxTurns(5), MaxTokens(1000))
-    cond.reset()
+class _CountingCondition(StopCondition):
+    """Test double that records how many times ``reset`` was called."""
+
+    def __init__(self) -> None:
+        self.resets = 0
+
+    def check(self, ctx: TurnContext) -> StopResult:
+        return StopResult.continue_()
+
+    def reset(self) -> None:
+        self.resets += 1
 
 
-def test_all_of_reset_delegates():
-    cond = AllOf(MaxTurns(5), MaxTokens(1000))
-    cond.reset()
+class TestReset(unittest.TestCase):
+    def test_base_reset_is_noop(self) -> None:
+        # Should not raise.
+        MaxTurns(5).reset()
 
+    def test_any_of_reset_delegates(self) -> None:
+        a, b = _CountingCondition(), _CountingCondition()
+        AnyOf(a, b).reset()
+        self.assertEqual(a.resets, 1)
+        self.assertEqual(b.resets, 1)
 
-def test_none_of_reset_delegates():
-    cond = NoneOf(MaxTurns(5))
-    cond.reset()
+    def test_all_of_reset_delegates(self) -> None:
+        a, b = _CountingCondition(), _CountingCondition()
+        AllOf(a, b).reset()
+        self.assertEqual(a.resets, 1)
+        self.assertEqual(b.resets, 1)
+
+    def test_none_of_reset_delegates(self) -> None:
+        a = _CountingCondition()
+        NoneOf(a).reset()
+        self.assertEqual(a.resets, 1)
 
 
 # ---------------------------------------------------------------------------
@@ -389,6 +445,39 @@ def test_none_of_reset_delegates():
 # ---------------------------------------------------------------------------
 
 
-def test_stop_condition_is_abstract():
-    with pytest.raises(TypeError):
-        StopCondition()  # type: ignore[abstract]
+class TestStopConditionAbstract(unittest.TestCase):
+    def test_cannot_instantiate(self) -> None:
+        with self.assertRaises(TypeError):
+            StopCondition()  # type: ignore[abstract]
+
+
+# ---------------------------------------------------------------------------
+# End-to-end agent-loop style integration
+# ---------------------------------------------------------------------------
+
+
+class TestIntegration(unittest.TestCase):
+    def test_loop_stops_on_turns(self) -> None:
+        stop = AnyOf(MaxTurns(3), MaxTokens(10_000), MaxCost(1.0))
+        stopped_at = None
+        for turn in range(1, 100):
+            result = stop.check(_ctx(turn=turn, total_input_tokens=10 * turn))
+            if result.should_stop:
+                stopped_at = (turn, result.reason.code if result.reason else None)
+                break
+        self.assertEqual(stopped_at, (3, "max_turns"))
+
+    def test_loop_stops_on_tokens_before_turns(self) -> None:
+        stop = MaxTurns(1000) | MaxTokens(50)
+        stopped_at = None
+        for turn in range(1, 100):
+            result = stop.check(_ctx(turn=turn, total_input_tokens=20 * turn))
+            if result.should_stop:
+                stopped_at = (turn, result.reason.code if result.reason else None)
+                break
+        # 20 * 3 = 60 >= 50, so it stops on turn 3 via tokens.
+        self.assertEqual(stopped_at, (3, "max_tokens"))
+
+
+if __name__ == "__main__":
+    unittest.main()
