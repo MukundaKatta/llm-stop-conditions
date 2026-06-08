@@ -392,3 +392,80 @@ def test_none_of_reset_delegates():
 def test_stop_condition_is_abstract():
     with pytest.raises(TypeError):
         StopCondition()  # type: ignore[abstract]
+
+
+# ---------------------------------------------------------------------------
+# MaxCost reason data
+# ---------------------------------------------------------------------------
+
+
+def test_max_cost_reason_data():
+    cond = MaxCost(1.0)
+    result = cond.check(_ctx(cost_usd=2.5))
+    assert result.reason.data["limit"] == 1.0
+    assert result.reason.data["cost_usd"] == 2.5
+
+
+# ---------------------------------------------------------------------------
+# AllOf reason semantics
+# ---------------------------------------------------------------------------
+
+
+def test_all_of_returns_last_triggered_reason():
+    # Both conditions trigger; AllOf reports the reason from the last one.
+    cond = AllOf(MaxTurns(5), MaxTokens(100))
+    result = cond.check(_ctx(turn=5, total_input_tokens=60, total_output_tokens=50))
+    assert result.should_stop is True
+    assert result.reason.code == "max_tokens"
+
+
+# ---------------------------------------------------------------------------
+# Operator overloads evaluate correctly (not just type checks)
+# ---------------------------------------------------------------------------
+
+
+def test_or_operator_stops():
+    cond = MaxTurns(3) | MaxTokens(100)
+    assert cond.check(_ctx(turn=3)).should_stop is True
+
+
+def test_and_operator_stops_only_when_both():
+    cond = MaxTurns(3) & MaxCost(1.0)
+    assert cond.check(_ctx(turn=3, cost_usd=0.5)).should_stop is False
+    assert cond.check(_ctx(turn=3, cost_usd=2.0)).should_stop is True
+
+
+def test_invert_operator_evaluates():
+    cond = ~MaxTurns(10)
+    # MaxTurns(10) continues at turn 1, so NoneOf stops.
+    assert cond.check(_ctx(turn=1)).should_stop is True
+    # MaxTurns(10) stops at turn 10, so NoneOf continues.
+    assert cond.check(_ctx(turn=10)).should_stop is False
+
+
+# ---------------------------------------------------------------------------
+# Custom StopCondition subclass (README pattern) using messages
+# ---------------------------------------------------------------------------
+
+
+def test_custom_condition_reads_messages_and_metadata():
+    class OnEmptyResponse(StopCondition):
+        def check(self, ctx: TurnContext) -> StopResult:
+            last = ctx.messages[-1] if ctx.messages else None
+            if last and last.get("content") == "":
+                return StopResult.stop("empty_response", "Empty content")
+            return StopResult.continue_()
+
+    cond = OnEmptyResponse()
+    ctx = TurnContext(
+        turn=1,
+        messages=[{"role": "assistant", "content": ""}],
+        metadata={"trace_id": "abc"},
+    )
+    result = cond.check(ctx)
+    assert result.should_stop is True
+    assert result.reason.code == "empty_response"
+    assert ctx.metadata["trace_id"] == "abc"
+
+    cond2 = OnEmptyResponse()
+    assert cond2.check(TurnContext(turn=1)).should_stop is False
